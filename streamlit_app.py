@@ -64,28 +64,41 @@ if st.session_state.quote is not None:
     )
     st.dataframe(df, use_container_width=True)
 
-    def total_col(name):
-        if name not in df.columns:
-            return None
-        return pd.to_numeric(df[name], errors="coerce").sum(min_count=1)
+    
+def total_col(name):
+    if name not in df.columns:
+        return None
+    return pd.to_numeric(
+        df[name], errors="coerce"
+    ).sum(min_count=1)
 
-    call_vol = total_col("看涨合约-成交量")
-    put_vol = total_col("看跌合约-成交量")
-    call_oi = total_col("看涨合约-持仓量")
-    put_oi = total_col("看跌合约-持仓量")
+call_oi = total_col("看涨合约-持仓量")
+put_oi = total_col("看跌合约-持仓量")
 
-    st.subheader("PCR 指标")
-    a, b = st.columns(2)
+st.subheader("PCR 指标")
+a, b = st.columns(2)
 
-    if call_vol is not None and put_vol is not None and pd.notna(call_vol) and pd.notna(put_vol) and call_vol > 0:
-        a.metric("成交量 PCR", f"{put_vol / call_vol:.3f}")
-    else:
-        a.metric("成交量 PCR", "数据不足")
+if (
+    call_oi is not None
+    and put_oi is not None
+    and pd.notna(call_oi)
+    and pd.notna(put_oi)
+    and call_oi > 0
+):
+    oi_pcr = put_oi / call_oi
+    a.metric("持仓量 PCR", f"{oi_pcr:.3f}")
+    st.caption(
+        "持仓量 PCR = 所选到期月份认沽持仓量之和 "
+        "÷ 认购持仓量之和"
+    )
+else:
+    a.metric("持仓量 PCR", "数据不足")
 
-    if call_oi is not None and put_oi is not None and pd.notna(call_oi) and pd.notna(put_oi) and call_oi > 0:
-        b.metric("持仓量 PCR", f"{put_oi / call_oi:.3f}")
-    else:
-        b.metric("持仓量 PCR", "数据不足")
+b.metric("成交量 PCR", "当前接口未提供所需字段")
+st.caption(
+    "注意：这是单个到期月份的 PCR，不代表全部 MO 合约的市场整体 PCR。"
+)
+
 
     st.warning(
         "尚未接入指数趋势、IV 和 Skew，因此不输出偏多或偏空结论。"
