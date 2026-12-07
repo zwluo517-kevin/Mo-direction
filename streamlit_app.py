@@ -1,110 +1,167 @@
-
 import streamlit as st
 import pandas as pd
 import akshare as ak
 from datetime import datetime
-from zoneinfo import ZoneInfo
 
-st.set_page_config(page_title="MO方向分析", page_icon="📈", layout="wide")
+st.set_page_config(
+    page_title="MO方向分析",
+    page_icon="📈",
+    layout="wide",
+)
+
 st.title("MO 中证1000股指期权方向分析")
-st.caption("免费公开行情测试版")
+st.caption("免费公开行情测试版｜数据仅供参考")
+
+st.info(
+    "当前版本提供期权合约行情和持仓量 PCR。"
+    "尚未接入完整指数趋势、隐含波动率 IV、Skew，"
+    "因此暂不输出偏多或偏空结论。"
+)
 
 if "contracts" not in st.session_state:
-    st.session_state.contracts = None
+    st.session_state.contracts = []
+
 if "quote" not in st.session_state:
     st.session_state.quote = None
+
 if "quote_symbol" not in st.session_state:
     st.session_state.quote_symbol = None
 
-if st.button("获取最新 MO 行情", type="primary"):
+if st.button("获取最新 MO 合约列表", type="primary"):
     try:
-        with st.spinner("正在获取合约列表……"):
+        with st.spinner("正在获取 MO 合约列表……"):
             data = ak.option_cffex_zz1000_list_sina()
-        if data is None or data.empty or "合约" not in data.columns:
+
+        if (
+            data is None
+            or data.empty
+            or "合约" not in data.columns
+        ):
             st.error("没有取得有效合约列表，请稍后重试。")
         else:
             st.session_state.contracts = (
-                data["合约"].dropna().astype(str).tolist()
+                data["合约"]
+                .dropna()
+                .astype(str)
+                .tolist()
             )
             st.session_state.quote = None
-            st.success(f"已获取 {len(st.session_state.contracts)} 个合约。")
+            st.session_state.quote_symbol = None
+            st.success("合约列表获取成功。")
+
     except Exception as e:
-        st.error("获取合约列表失败")
-        st.code(str(e))
+        st.error(f"获取合约列表失败：{e}")
 
-contracts = st.session_state.contracts
+if st.session_state.contracts:
+    st.subheader("选择到期月份")
 
-if contracts:
-    symbol = st.selectbox("选择 MO 到期月份", contracts)
+    selected_symbol = st.selectbox(
+        "MO 合约",
+        options=st.session_state.contracts,
+        index=0,
+    )
 
-    if st.button("读取所选合约行情", type="primary"):
+    if st.button("获取所选月份期权行情"):
         try:
             with st.spinner("正在获取期权行情……"):
                 quote = ak.option_cffex_zz1000_realtime_sina(
-                    symbol=symbol
+                    symbol=selected_symbol
                 )
+
             if quote is None or quote.empty:
-                st.error("该合约未返回行情。")
-                st.session_state.quote = None
+                st.error("该月份暂时没有返回行情，请稍后重试。")
             else:
-                st.session_state.quote = quote
-                st.session_state.quote_symbol = symbol
+                st.session_state.quote = quote.copy()
+                st.session_state.quote_symbol = selected_symbol
+                st.success("期权行情获取成功。")
+
         except Exception as e:
-            st.error("读取行情失败")
-            st.code(str(e))
+            st.error(f"获取期权行情失败：{e}")
 
 if st.session_state.quote is not None:
-    df = st.session_state.quote
-    st.subheader(f"合约行情：{st.session_state.quote_symbol}")
+    df = st.session_state.quote.copy()
+
+    st.divider()
+    st.subheader("期权行情")
+
+    st.write(f"当前合约月份：{st.session_state.quote_symbol}")
     st.caption(
-        "网页读取时间（北京时间）："
-        + datetime.now(ZoneInfo("Asia/Shanghai")).strftime(
-            "%Y-%m-%d %H:%M:%S"
-        )
+        "页面显示时间："
+        + datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        + "（不代表行情数据的实际更新时间）"
     )
+
+    call_col = "看涨合约-持仓量"
+    put_col = "看跌合约-持仓量"
+
+    st.subheader("PCR 指标")
+
+    if call_col in df.columns and put_col in df.columns:
+        call_oi = pd.to_numeric(
+            df[call_col], errors="coerce"
+        ).sum(min_count=1)
+
+        put_oi = pd.to_numeric(
+            df[put_col], errors="coerce"
+        ).sum(min_count=1)
+
+        if (
+            pd.notna(call_oi)
+            and pd.notna(put_oi)
+            and call_oi > 0
+        ):
+            oi_pcr = put_oi / call_oi
+
+            col1, col2 = st.columns(2)
+
+            col1.metric(
+                "持仓量 PCR",
+                f"{oi_pcr:.3f}",
+            )
+            col2.metric(
+                "认沽持仓量",
+                f"{put_oi:,.0f}",
+            )
+
+            st.caption(
+                "持仓量 PCR = 所选到期月份全部认沽持仓量 "
+                "÷ 认购持仓量。"
+            )
+        else:
+            st.warning("持仓量数据为空或不足，暂时无法计算 PCR。")
+    else:
+        st.warning(
+            "行情数据中没有找到预期的持仓量字段。"
+            "请检查下方原始数据列名。"
+        )
+
+    st.metric("成交量 PCR", "暂不可用")
+    st.caption(
+        "当前接口返回的是买卖报价量和持仓量，"
+        "没有提供这里所需的认购、认沽总成交量字段。"
+    )
+
+    st.subheader("原始行情数据")
     st.dataframe(df, use_container_width=True)
 
-    
-def total_col(name):
-    if name not in df.columns:
-        return None
-    return pd.to_numeric(
-        df[name], errors="coerce"
-    ).sum(min_count=1)
-
-call_oi = total_col("看涨合约-持仓量")
-put_oi = total_col("看跌合约-持仓量")
-
-st.subheader("PCR 指标")
-a, b = st.columns(2)
-
-if (
-    call_oi is not None
-    and put_oi is not None
-    and pd.notna(call_oi)
-    and pd.notna(put_oi)
-    and call_oi > 0
-):
-    oi_pcr = put_oi / call_oi
-    a.metric("持仓量 PCR", f"{oi_pcr:.3f}")
-    st.caption(
-        "持仓量 PCR = 所选到期月份认沽持仓量之和 "
-        "÷ 认购持仓量之和"
+    st.warning(
+        "注意：PCR 只反映所选到期月份的数据，"
+        "不能单独用于判断指数未来涨跌。"
     )
-else:
-    a.metric("持仓量 PCR", "数据不足")
 
-b.metric("成交量 PCR", "当前接口未提供所需字段")
-st.caption(
-    "注意：这是单个到期月份的 PCR，不代表全部 MO 合约的市场整体 PCR。"
+st.divider()
+st.subheader("尚未接入的功能")
+
+st.markdown(
+    """
+    - 中证1000指数趋势与动量
+    - 期权隐含波动率 IV
+    - 波动率偏斜 Skew
+    - 多指标综合方向判断
+    - 每个交易日收盘后自动更新
+    """
 )
 
-
-st.warning(
-        "尚未接入指数趋势、IV 和 Skew，因此不输出偏多或偏空结论。"
-        "网页读取时间不等于行情日期。"
-    )
-else:
-    st.info("先获取合约列表，再选择合约并读取行情。")
-
-st.caption("当前版本尚未实现每日定时更新、自动换月及完整方向模型。")
+st.caption(
+    "本版本不会在缺少关键数据时虚构方向结论。"
+)
