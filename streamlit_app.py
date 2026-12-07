@@ -165,3 +165,68 @@ st.markdown(
 st.caption(
     "本版本不会在缺少关键数据时虚构方向结论。"
 )
+st.divider()
+st.subheader("中证1000指数趋势")
+
+try:
+    with st.spinner("正在获取中证1000指数日线……"):
+        index_df = ak.index_zh_a_hist(
+            symbol="000852",
+            period="daily",
+            start_date="20260101",
+            end_date=datetime.now().strftime("%Y%m%d"),
+        )
+
+    if index_df is None or index_df.empty:
+        st.warning("暂时没有获取到指数日线数据。")
+    else:
+        index_df = index_df.copy()
+        index_df["日期"] = pd.to_datetime(index_df["日期"])
+        index_df["收盘"] = pd.to_numeric(
+            index_df["收盘"], errors="coerce"
+        )
+        index_df = (
+            index_df.dropna(subset=["收盘"])
+            .sort_values("日期")
+            .reset_index(drop=True)
+        )
+
+        index_df["MA5"] = index_df["收盘"].rolling(5).mean()
+        index_df["MA20"] = index_df["收盘"].rolling(20).mean()
+
+        if len(index_df) >= 21:
+            latest = index_df.iloc[-1]
+            prev5 = index_df.iloc[-6]
+            prev20 = index_df.iloc[-21]
+
+            ret5 = (
+                latest["收盘"] / prev5["收盘"] - 1
+            ) * 100
+            ret20 = (
+                latest["收盘"] / prev20["收盘"] - 1
+            ) * 100
+
+            c1, c2, c3 = st.columns(3)
+            c1.metric("最新收盘", f'{latest["收盘"]:.2f}')
+            c2.metric("近5个交易日涨跌", f"{ret5:+.2f}%")
+            c3.metric("近20个交易日涨跌", f"{ret20:+.2f}%")
+
+            if latest["收盘"] > latest["MA5"] and latest["MA5"] > latest["MA20"]:
+                st.success("技术状态：均线偏强")
+            elif latest["收盘"] < latest["MA5"] and latest["MA5"] < latest["MA20"]:
+                st.warning("技术状态：均线偏弱")
+            else:
+                st.info("技术状态：趋势信号不一致")
+
+            chart_df = index_df.set_index("日期")[["收盘", "MA5", "MA20"]]
+            st.line_chart(chart_df)
+
+            st.caption(
+                f'数据最后日期：{latest["日期"].strftime("%Y-%m-%d")}。'
+                "均线状态仅为技术指标，不代表未来涨跌保证。"
+            )
+        else:
+            st.warning("指数历史数据不足21个交易日，暂时无法计算完整指标。")
+
+except Exception as e:
+    st.error(f"中证1000指数数据获取失败：{e}")
