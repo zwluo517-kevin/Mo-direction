@@ -1,5 +1,7 @@
 [
   {
+    "update_time_china": "2026-12-08T12:42:58.775574+08:00",
+    "status": "success",
     "data_date": "2026-12-07",
     "index_close": 5980.246,
     "index_return_5d_pct": -4.5453,
@@ -8,7 +10,13 @@
     "call_open_interest": 169931,
     "put_open_interest": 118860,
     "oi_pcr": 0.69946,
-    "skew": null,
-    "update_time_china": "2026-12-08T12:26:45.374964+08:00"
+    "skew": -21.456092,
+    "error": null,
+    "expiry_date": "2026-12-18",
+    "put25_iv": 29.350738,
+    "call25_iv": 50.80683,
+    "put25_delta": -0.253763,
+    "call25_delta": 0.223712,
+    "skew_status": "calculated"
   }
 ]
