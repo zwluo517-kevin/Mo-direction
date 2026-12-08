@@ -1,7 +1,10 @@
+
 import math
 import re
+import json
 from datetime import date, datetime, timedelta
 
+import requests
 import akshare as ak
 import numpy as np
 import pandas as pd
@@ -13,8 +16,97 @@ st.set_page_config(
     layout="wide",
 )
 
-RISK_FREE_RATE = 0.015  # IV计算假设：年化无风险利率1.5%，可在网页调整
+RISK_FREE_RATE = 0.015
+GITHUB_REPO = "Mo-direction"
+GITHUB_BRANCH = "main"
 
+
+# =========================
+# 一、读取 GitHub JSON 数据
+# =========================
+
+@st.cache_data(ttl=300, show_spinner=False)
+def load_github_json(owner, filename):
+    if not owner.strip():
+        return None, "尚未填写 GitHub 用户名"
+
+    url = (
+        f"https://raw.githubusercontent.com/"
+        f"{owner.strip()}/{GITHUB_REPO}/{GITHUB_BRANCH}/{filename}"
+    )
+
+    try:
+        response = requests.get(url, timeout=15)
+        response.raise_for_status()
+        data = response.json()
+        return data, None
+    except requests.exceptions.RequestException as e:
+        return None, f"读取失败：{e}"
+    except (ValueError, json.JSONDecodeError):
+        return None, "文件内容不是有效 JSON"
+
+
+def show_json_history(history):
+    if isinstance(history, list):
+        if not history:
+            st.info("历史记录暂时为空。")
+            return
+
+        df = pd.DataFrame(history)
+        if df.empty:
+            st.info("历史记录暂时没有可显示的字段。")
+            return
+
+        st.dataframe(df, use_container_width=True, hide_index=True)
+
+        # 自动识别日期和 Skew 字段，尝试绘制历史变化
+        date_col = next(
+            (c for c in df.columns
+             if str(c).lower() in ["data_date", "date", "日期"]),
+            None,
+        )
+        skew_col = next(
+            (c for c in df.columns
+             if "skew" in str(c).lower()),
+            None,
+        )
+
+        if date_col and skew_col:
+            chart_df = df[[date_col, skew_col]].copy()
+            chart_df[date_col] = pd.to_datetime(
+                chart_df[date_col], errors="coerce"
+            )
+            chart_df[skew_col] = pd.to_numeric(
+                chart_df[skew_col], errors="coerce"
+            )
+            chart_df = (
+                chart_df.dropna()
+                .sort_values(date_col)
+                .drop_duplicates(date_col)
+            )
+
+            if not chart_df.empty:
+                st.markdown("#### 历史 Skew 变化")
+                st.line_chart(
+                    chart_df.set_index(date_col)[skew_col]
+                )
+            else:
+                st.caption("历史 Skew 暂无足够的有效数值可绘图。")
+        else:
+            st.caption(
+                "已显示历史记录；未自动识别到日期或 Skew 字段，"
+                "因此暂不绘制历史曲线。"
+            )
+
+    elif isinstance(history, dict):
+        st.json(history)
+    else:
+        st.warning("history_data.json 的结构暂不支持表格展示。")
+
+
+# =========================
+# 二、基础计算函数
+# =========================
 
 def number(value):
     try:
@@ -31,18 +123,28 @@ def norm_cdf(x):
 def bs_price(s, k, t, r, sigma, is_call):
     if min(s, k, t, sigma) <= 0:
         return np.nan
-    d1 = (math.log(s / k) + (r + sigma * sigma / 2) * t) / (
-        sigma * math.sqrt(t)
-    )
+
+    d1 = (
+        math.log(s / k) + (r + sigma * sigma / 2) * t
+    ) / (sigma * math.sqrt(t))
     d2 = d1 - sigma * math.sqrt(t)
+
     if is_call:
         return s * norm_cdf(d1) - k * math.exp(-r * t) * norm_cdf(d2)
-    return k * math.exp(-r * t) * norm_cdf(-d2) - s * norm_cdf(-d1)
+
+    return (
+        k * math.exp(-r * t) * norm_cdf(-d2)
+        - s * norm_cdf(-d1)
+    )
 
 
 def implied_vol(price, s, k, t, r, is_call):
-    if any(not np.isfinite(x) for x in [price, s, k, t, r]):
+    if any(
+        not np.isfinite(x)
+        for x in [price, s, k, t, r]
+    ):
         return np.nan
+
     if price <= 0 or s <= 0 or k <= 0 or t <= 0:
         return np.nan
 
@@ -50,40 +152,55 @@ def implied_vol(price, s, k, t, r, is_call):
     p_low = bs_price(s, k, t, r, low, is_call)
     p_high = bs_price(s, k, t, r, high, is_call)
 
-    if not np.isfinite(p_low) or price < p_low - 0.05 or price > p_high + 0.05:
+    if (
+        not np.isfinite(p_low)
+        or price < p_low - 0.05
+        or price > p_high + 0.05
+    ):
         return np.nan
 
     for _ in range(80):
         mid = (low + high) / 2
         p_mid = bs_price(s, k, t, r, mid, is_call)
+
         if p_mid < price:
             low = mid
         else:
             high = mid
+
     return (low + high) / 2
 
 
 def bs_delta(s, k, t, r, sigma, is_call):
     if min(s, k, t, sigma) <= 0:
         return np.nan
-    d1 = (math.log(s / k) + (r + sigma * sigma / 2) * t) / (
-        sigma * math.sqrt(t)
-    )
+
+    d1 = (
+        math.log(s / k) + (r + sigma * sigma / 2) * t
+    ) / (sigma * math.sqrt(t))
+
     delta = norm_cdf(d1)
     return delta if is_call else delta - 1
 
 
 def expiry_from_symbol(symbol):
-    """按MO合约月份估算第三个星期五；遇节假日需人工核对交易所到期日。"""
+    """按 MO 合约月份估算第三个星期五；节假日需另行核对。"""
     match = re.search(r"mo(\d{2})(\d{2})", str(symbol).lower())
+
     if not match:
         return None
+
     year = 2000 + int(match.group(1))
     month = int(match.group(2))
     first = date(year, month, 1)
     first_friday = 1 + ((4 - first.weekday()) % 7)
+
     return date(year, month, first_friday + 14)
 
+
+# =========================
+# 三、行情数据获取
+# =========================
 
 @st.cache_data(ttl=300, show_spinner=False)
 def get_expiries():
@@ -97,7 +214,6 @@ def get_option_chain(symbol):
 
 @st.cache_data(ttl=1800, show_spinner=False)
 def get_index_history():
-    # 中证1000指数：新浪历史日线
     return ak.index_zh_daily_sina(symbol="sh000852")
 
 
@@ -105,6 +221,10 @@ def get_index_history():
 def get_option_history(symbol):
     return ak.option_cffex_zz1000_daily_sina(symbol=symbol)
 
+
+# =========================
+# 四、成交量 PCR
+# =========================
 
 def calc_volume_pcr(chain, market_date):
     call_total = 0
@@ -114,34 +234,45 @@ def calc_volume_pcr(chain, market_date):
     errors = []
 
     contracts = []
+
     for _, row in chain.iterrows():
         c = str(row.get("看涨合约-标识", "")).strip()
         p = str(row.get("看跌合约-标识", "")).strip()
+
         if c and c.lower() != "nan":
             contracts.append((c, "call"))
+
         if p and p.lower() != "nan":
             contracts.append((p, "put"))
 
-    progress = st.progress(0, text="正在读取期权历史成交量，请稍候……")
+    progress = st.progress(0, text="正在读取期权历史成交量……")
     total = len(contracts)
 
     for i, (contract, side) in enumerate(contracts):
         try:
             hist = get_option_history(contract)
-            if hist is None or hist.empty or "date" not in hist.columns:
+
+            if (
+                hist is None
+                or hist.empty
+                or "date" not in hist.columns
+            ):
                 errors.append(contract)
                 continue
 
             hist = hist.copy()
-            hist["date"] = pd.to_datetime(hist["date"], errors="coerce").dt.date
+            hist["date"] = pd.to_datetime(
+                hist["date"], errors="coerce"
+            ).dt.date
+
             same_day = hist[hist["date"] == market_date]
 
-            # 只统计与指数最新交易日一致的成交量，不用旧日期冒充当日数据
             if same_day.empty or "volume" not in same_day.columns:
                 errors.append(contract)
                 continue
 
             volume = number(same_day.iloc[-1]["volume"])
+
             if not np.isfinite(volume) or volume < 0:
                 errors.append(contract)
                 continue
@@ -152,6 +283,7 @@ def calc_volume_pcr(chain, market_date):
             else:
                 put_total += volume
                 put_count += 1
+
         except Exception:
             errors.append(contract)
 
@@ -163,6 +295,7 @@ def calc_volume_pcr(chain, market_date):
     progress.empty()
 
     pcr = put_total / call_total if call_total > 0 else np.nan
+
     return {
         "pcr": pcr,
         "call_volume": call_total,
@@ -174,12 +307,18 @@ def calc_volume_pcr(chain, market_date):
     }
 
 
+# =========================
+# 五、IV 计算
+# =========================
+
 def build_iv_table(chain, spot, expiry, rate):
     today = datetime.now().date()
+
     if expiry is None:
         return pd.DataFrame()
 
     days = (expiry - today).days
+
     if days <= 0:
         return pd.DataFrame()
 
@@ -188,17 +327,18 @@ def build_iv_table(chain, spot, expiry, rate):
 
     for _, row in chain.iterrows():
         strike = number(row.get("行权价"))
+
         if not np.isfinite(strike) or strike <= 0:
             continue
 
         for side in ["call", "put"]:
             prefix = "看涨合约" if side == "call" else "看跌合约"
+
             bid = number(row.get(f"{prefix}-买价"))
             ask = number(row.get(f"{prefix}-卖价"))
             last = number(row.get(f"{prefix}-最新价"))
             contract = str(row.get(f"{prefix}-标识", "")).strip()
 
-            # 优先使用有效买卖报价中间价；报价无效时不使用旧的最新价补值
             if (
                 np.isfinite(bid)
                 and np.isfinite(ask)
@@ -207,14 +347,14 @@ def build_iv_table(chain, spot, expiry, rate):
                 and ask > 0
             ):
                 price = (bid + ask) / 2
-                quote_type = "买卖中间价"
             else:
                 price = np.nan
-                quote_type = "无有效双边报价"
 
-            iv = implied_vol(
-                price, spot, strike, t, rate, side == "call"
-            ) if np.isfinite(price) else np.nan
+            iv = (
+                implied_vol(price, spot, strike, t, rate, side == "call")
+                if np.isfinite(price)
+                else np.nan
+            )
 
             delta = (
                 bs_delta(spot, strike, t, rate, iv, side == "call")
@@ -230,7 +370,6 @@ def build_iv_table(chain, spot, expiry, rate):
                 "卖价": ask,
                 "最新价": last,
                 "计算价格": price,
-                "报价依据": quote_type,
                 "IV": iv,
                 "Delta": delta,
             })
@@ -238,18 +377,30 @@ def build_iv_table(chain, spot, expiry, rate):
     return pd.DataFrame(rows)
 
 
+# =========================
+# 六、网页标题和设置
+# =========================
+
 st.title("MO 中证1000股指期权方向分析")
 st.caption(
-    "用途：收盘后观察与2–4周方向研判。指标仅作辅助，不构成确定性预测或自动交易信号。"
+    "用途：观察每日指标与 2–4 周方向。"
+    "所有指标仅作辅助，不构成确定性预测或自动交易信号。"
 )
 
 st.info(
-    "数据说明：实时期权链与指数历史日线可能存在时间差；"
-    "IV采用买卖中间价和Black–Scholes近似计算，利率是可调整假设。"
+    "实时行情、指数收盘数据和期权报价可能存在时间差。"
+    "IV 与 Skew 为近似计算结果。"
 )
 
 with st.sidebar:
     st.header("分析设置")
+
+    github_owner = st.text_input(
+        "GitHub 用户名",
+        placeholder="输入你的 GitHub 用户名",
+        help="填写仓库 Mo-direction 所属的 GitHub 用户名或组织名。",
+    )
+
     rate_pct = st.number_input(
         "年化无风险利率（%）",
         min_value=0.0,
@@ -257,21 +408,84 @@ with st.sidebar:
         value=RISK_FREE_RATE * 100,
         step=0.1,
     )
+
     run_volume = st.button("计算成交量 PCR", type="primary")
     refresh = st.button("清除缓存并重新获取行情")
+    refresh_github = st.button("重新读取 GitHub JSON")
 
-if refresh:
+if refresh or refresh_github:
     st.cache_data.clear()
     st.rerun()
 
+
+# =========================
+# 七、GitHub 每日数据与历史数据
+# =========================
+
+st.subheader("零、GitHub 自动更新数据")
+
+if not github_owner.strip():
+    st.warning(
+        "请先在左侧填写 GitHub 用户名，"
+        "网页才能读取 daily_data.json 和 history_data.json。"
+    )
+else:
+    with st.spinner("正在读取 GitHub 保存的数据……"):
+        daily_data, daily_error = load_github_json(
+            github_owner, "daily_data.json"
+        )
+        history_data, history_error = load_github_json(
+            github_owner, "history_data.json"
+        )
+
+    g1, g2 = st.columns(2)
+
+    with g1:
+        st.markdown("#### 每日数据 daily_data.json")
+
+        if daily_error:
+            st.warning(daily_error)
+        elif isinstance(daily_data, dict):
+            data_date = daily_data.get(
+                "data_date",
+                daily_data.get("date", "日期字段未找到"),
+            )
+            st.write(f"数据日期：**{data_date}**")
+            st.json(daily_data)
+        else:
+            st.warning("每日数据格式不是预期的 JSON 对象。")
+
+    with g2:
+        st.markdown("#### 历史数据 history_data.json")
+
+        if history_error:
+            st.warning(history_error)
+        else:
+            if isinstance(history_data, list):
+                st.write(f"历史记录数量：**{len(history_data)}**")
+            show_json_history(history_data)
+
+
+# =========================
+# 八、获取实时行情
+# =========================
+
 try:
     expiry_df = get_expiries()
-    if expiry_df is None or expiry_df.empty or "合约" not in expiry_df.columns:
+
+    if (
+        expiry_df is None
+        or expiry_df.empty
+        or "合约" not in expiry_df.columns
+    ):
         st.error("无法获取 MO 到期月份列表，请稍后重试。")
         st.stop()
 
     expiries = expiry_df["合约"].dropna().astype(str).tolist()
-    selected_symbol = st.selectbox("选择 MO 到期月份", expiries, index=0)
+    selected_symbol = st.selectbox(
+        "选择 MO 到期月份", expiries, index=0
+    )
+
     chain = get_option_chain(selected_symbol)
 
     if chain is None or chain.empty:
@@ -279,6 +493,7 @@ try:
         st.stop()
 
     index_df = get_index_history()
+
     if index_df is None or index_df.empty:
         st.error("无法获取中证1000指数历史行情。")
         st.stop()
@@ -288,14 +503,24 @@ except Exception as e:
     st.caption("请稍后重试；如果持续失败，需要检查数据源或依赖版本。")
     st.stop()
 
-# 指数趋势
+
+# =========================
+# 九、指数趋势
+# =========================
+
 index_df = index_df.copy()
+
 if "date" not in index_df.columns or "close" not in index_df.columns:
     st.error(f"指数行情字段与预期不一致：{list(index_df.columns)}")
     st.stop()
 
-index_df["date"] = pd.to_datetime(index_df["date"], errors="coerce")
-index_df["close"] = pd.to_numeric(index_df["close"], errors="coerce")
+index_df["date"] = pd.to_datetime(
+    index_df["date"], errors="coerce"
+)
+index_df["close"] = pd.to_numeric(
+    index_df["close"], errors="coerce"
+)
+
 index_df = (
     index_df.dropna(subset=["date", "close"])
     .sort_values("date")
@@ -322,6 +547,7 @@ r20 = float(latest["R20"])
 
 st.subheader("一、指数趋势")
 st.write(f"指数数据日期：**{market_date}**")
+
 c1, c2, c3, c4 = st.columns(4)
 c1.metric("中证1000收盘", f"{spot:.2f}")
 c2.metric("5日涨跌幅", f"{r5:+.2f}%")
@@ -342,8 +568,13 @@ else:
 
 st.metric("指数趋势信号", trend_text)
 
-# PCR：期权链持仓量
+
+# =========================
+# 十、持仓量 PCR
+# =========================
+
 st.subheader("二、PCR 指标")
+
 required = [
     "看涨合约-持仓量",
     "看跌合约-持仓量",
@@ -356,50 +587,75 @@ if not all(col in chain.columns for col in required):
     st.warning(f"期权链缺少必要字段。实际字段：{list(chain.columns)}")
     st.stop()
 
-call_oi = pd.to_numeric(chain["看涨合约-持仓量"], errors="coerce").fillna(0).sum()
-put_oi = pd.to_numeric(chain["看跌合约-持仓量"], errors="coerce").fillna(0).sum()
+call_oi = pd.to_numeric(
+    chain["看涨合约-持仓量"], errors="coerce"
+).fillna(0).sum()
+
+put_oi = pd.to_numeric(
+    chain["看跌合约-持仓量"], errors="coerce"
+).fillna(0).sum()
+
 oi_pcr = put_oi / call_oi if call_oi > 0 else np.nan
 
 p1, p2 = st.columns(2)
-p1.metric("持仓量 PCR（当前到期月份）", f"{oi_pcr:.3f}" if np.isfinite(oi_pcr) else "不可用")
+p1.metric(
+    "持仓量 PCR（当前到期月份）",
+    f"{oi_pcr:.3f}" if np.isfinite(oi_pcr) else "不可用",
+)
 p2.metric("认沽 / 认购持仓量", f"{put_oi:,.0f} / {call_oi:,.0f}")
 
-st.caption("PCR只汇总当前选择的到期月份，不等于全部MO合约的全市场PCR。PCR高低本身不直接等于涨跌方向。")
+st.caption(
+    "PCR只汇总当前选择的到期月份，不等于全部 MO 合约的全市场 PCR。"
+    "PCR 高低本身不直接等于涨跌方向。"
+)
 
 if run_volume:
-    with st.spinner("正在读取所选到期月份的各合约历史成交量，可能需要较长时间……"):
+    with st.spinner("正在读取所选到期月份的各合约历史成交量……"):
         volume_result = calc_volume_pcr(chain, market_date)
 
     if np.isfinite(volume_result["pcr"]):
-        st.metric("成交量 PCR（同一指数交易日）", f'{volume_result["pcr"]:.3f}')
+        st.metric(
+            "成交量 PCR（同一指数交易日）",
+            f'{volume_result["pcr"]:.3f}',
+        )
         st.write(
             f'认购成交量：{volume_result["call_volume"]:,.0f}；'
             f'认沽成交量：{volume_result["put_volume"]:,.0f}'
         )
     else:
-        st.warning("成交量 PCR 不可用：未能取得有效的同日认购与认沽成交量。")
+        st.warning("成交量 PCR 不可用：未能取得有效的同日成交量。")
 
     st.caption(
         f'成功读取认购 {volume_result["call_count"]} 个、'
         f'认沽 {volume_result["put_count"]} 个；'
-        f'失败或缺少同日数据 {volume_result["failed"]}/{volume_result["total"]} 个。'
+        f'失败或缺少同日数据 '
+        f'{volume_result["failed"]}/{volume_result["total"]} 个。'
     )
 else:
-    st.info("成交量 PCR 尚未计算。请在左侧点击“计算成交量 PCR”；该操作会请求多个合约的历史行情。")
+    st.info(
+        "成交量 PCR 尚未计算。请在左侧点击“计算成交量 PCR”；"
+        "该操作会请求多个合约的历史行情。"
+    )
 
-# IV 与 Skew
+
+# =========================
+# 十一、IV 与 Skew
+# =========================
+
 st.subheader("三、隐含波动率 IV 与 Skew")
 
 expiry = expiry_from_symbol(selected_symbol)
+current_skew = np.nan
+
 if expiry is None:
-    st.warning("无法从合约代码识别到期月份，IV和Skew暂不计算。")
+    st.warning("无法从合约代码识别到期月份，IV 和 Skew 暂不计算。")
 elif expiry <= datetime.now().date():
-    st.warning("该合约按月份推算的到期日已过，IV和Skew暂不计算。")
+    st.warning("该合约按月份推算的到期日已过，IV 和 Skew 暂不计算。")
 else:
     st.write(f"估算到期日：{expiry}（第三个星期五推算，节假日调整尚需核对）")
     st.caption(
-        "IV使用指数最近收盘价与期权实时买卖中间价，存在时点不一致风险；"
-        "到期日未按交易所节假日逐一校验，因此暂属观察指标。"
+        "IV 使用指数最近收盘价与期权实时买卖中间价，存在时点不一致风险；"
+        "到期日尚未按交易所节假日逐一校验。"
     )
 
     iv_df = build_iv_table(chain, spot, expiry, rate_pct / 100)
@@ -408,11 +664,12 @@ else:
         st.warning("没有足够的有效双边报价计算 IV。")
     else:
         valid_iv = iv_df.dropna(subset=["IV"]).copy()
+
         if valid_iv.empty:
             st.warning("当前期权报价无法计算出有效 IV。请检查报价质量和到期日。")
         else:
             st.metric("有效 IV 合约数量", f'{len(valid_iv)} / {len(iv_df)}')
-            iv_df["IV百分比"] = iv_df["IV"] * 100
+
             st.dataframe(
                 valid_iv[
                     ["合约", "类型", "行权价", "买价", "卖价", "计算价格", "IV", "Delta"]
@@ -431,46 +688,58 @@ else:
             puts = valid_iv[valid_iv["类型"] == "认沽"].copy()
             calls = valid_iv[valid_iv["类型"] == "认购"].copy()
 
-            skew = np.nan
             if not puts.empty and not calls.empty:
                 put_25 = puts.loc[(puts["Delta"] + 0.25).abs().idxmin()]
                 call_25 = calls.loc[(calls["Delta"] - 0.25).abs().idxmin()]
-                if abs(put_25["Delta"] + 0.25) <= 0.12 and abs(call_25["Delta"] - 0.25) <= 0.12:
-                    skew = (put_25["IV"] - call_25["IV"]) * 100
+
+                if (
+                    abs(put_25["Delta"] + 0.25) <= 0.12
+                    and abs(call_25["Delta"] - 0.25) <= 0.12
+                ):
+                    current_skew = (put_25["IV"] - call_25["IV"]) * 100
+
                     s1, s2, s3 = st.columns(3)
                     s1.metric("近似25Δ认沽 IV", f'{put_25["IV"]:.2%}')
                     s2.metric("近似25Δ认购 IV", f'{call_25["IV"]:.2%}')
-                    s3.metric("Skew（认沽减认购）", f"{skew:+.2f} 个波动率百分点")
+                    s3.metric(
+                        "Skew（认沽减认购）",
+                        f"{current_skew:+.2f} 个波动率百分点",
+                    )
+
                     st.caption(
-                        "Skew定义为近似25Δ认沽IV减近似25Δ认购IV；"
                         "正值表示认沽相对更贵，负值表示认购相对更贵。"
                     )
                 else:
-                    st.warning("当前有效报价不足以找到可比的25Δ认沽与认购，Skew不输出。")
+                    st.warning("当前有效报价不足以找到可比的25Δ认沽与认购。")
             else:
                 st.warning("缺少有效认购或认沽 IV，无法计算 Skew。")
 
-# 综合判断
+
+# =========================
+# 十二、综合判断
+# =========================
+
 st.subheader("四、综合观察")
 st.write(f"指数趋势：**{trend_text}**")
 
 st.markdown(
     """
     - 指数趋势是方向判断的主要依据之一。
-    - PCR用于观察期权仓位与交易情绪，不应单独作为买卖信号。
-    - IV反映期权价格隐含的波动预期，不直接预测涨跌方向。
-    - Skew反映认沽与认购的相对定价，可能受避险需求、供需和流动性影响。
+    - PCR 用于观察期权仓位与交易情绪，不应单独作为买卖信号。
+    - IV 反映期权价格隐含的波动预期，不直接预测涨跌方向。
+    - Skew 反映认沽与认购的相对定价，也会受到避险需求、供需和流动性影响。
+    - GitHub 历史数据用于跟踪每日指标，不代表已经验证的交易胜率。
     """
 )
 
 if trend_score == 1:
-    st.success("当前技术趋势偏多，但仍需结合PCR、IV、Skew及后续交易日确认。")
+    st.success("当前技术趋势偏多，但仍需结合 PCR、IV、Skew 及后续交易日确认。")
 elif trend_score == -1:
     st.warning("当前技术趋势偏空，但不能据此断定未来必然下跌。")
 else:
-    st.info("当前趋势信号不一致，暂以中性观察为主，不强行输出偏多或偏空结论。")
+    st.info("当前趋势信号不一致，暂以中性观察为主，不强行输出方向结论。")
 
 st.caption(
     f"本页面计算时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}。"
-    "此时间不代表行情数据日期；请以各指标展示的数据日期为准。"
+    "网页读取时间不等于行情数据日期，请以各指标展示的数据日期为准。"
 )
