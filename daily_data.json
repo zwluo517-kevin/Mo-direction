@@ -1,0 +1,14 @@
+{
+  "update_time_china": "2026-12-08T12:26:45.374964+08:00",
+  "status": "success",
+  "data_date": "2026-12-07",
+  "index_close": 5980.246,
+  "index_return_5d_pct": -4.5453,
+  "index_return_20d_pct": -7.9926,
+  "main_mo_contract": "mo2612",
+  "call_open_interest": 169931,
+  "put_open_interest": 118860,
+  "oi_pcr": 0.69946,
+  "skew": null,
+  "error": null
+}
