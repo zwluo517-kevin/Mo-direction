@@ -78,5 +78,25 @@
     "put25_delta": -0.278703,
     "call25_delta": 0.261333,
     "skew_status": "calculated"
+  },
+  {
+    "update_time_china": "2026-12-11T18:15:10.157633+08:00",
+    "status": "success",
+    "data_date": "2026-12-11",
+    "index_close": 6135.911,
+    "index_return_5d_pct": 1.0858,
+    "index_return_20d_pct": -3.4818,
+    "main_mo_contract": "mo2612",
+    "call_open_interest": 158796,
+    "put_open_interest": 115320,
+    "oi_pcr": 0.726215,
+    "skew": 3.034322,
+    "error": null,
+    "expiry_date": "2026-12-18",
+    "put25_iv": 36.514428,
+    "call25_iv": 33.480106,
+    "put25_delta": -0.210034,
+    "call25_delta": 0.294662,
+    "skew_status": "calculated"
   }
 ]
