@@ -158,5 +158,19 @@
     "put25_delta": -0.203289,
     "call25_delta": 0.216144,
     "skew_status": "calculated"
+  },
+  {
+    "update_time_china": "2026-12-18T17:19:50.796795+08:00",
+    "status": "success",
+    "data_date": "2026-12-17",
+    "index_close": 6203.242,
+    "index_return_5d_pct": 0.2448,
+    "index_return_20d_pct": 4.451,
+    "main_mo_contract": "mo2612",
+    "call_open_interest": 140058,
+    "put_open_interest": 89964,
+    "oi_pcr": 0.642334,
+    "skew": null,
+    "error": null
   }
 ]
