@@ -234,23 +234,23 @@
     "skew_status": "calculated"
   },
   {
-    "update_time_china": "2026-12-24T20:05:22.863961+08:00",
+    "update_time_china": "2026-12-25T17:17:05.357171+08:00",
     "status": "success",
     "data_date": "2026-12-24",
     "index_close": 6064.371,
     "index_return_5d_pct": -2.2387,
     "index_return_20d_pct": 9.6267,
     "main_mo_contract": "mo2701",
-    "call_open_interest": 110402,
-    "put_open_interest": 81487,
-    "oi_pcr": 0.738094,
+    "call_open_interest": 121274,
+    "put_open_interest": 83902,
+    "oi_pcr": 0.691838,
     "expiry_date": "2027-01-15",
-    "skew": 9.06319,
+    "skew": 20.389769,
     "skew_status": "calculated",
     "error": null,
-    "put25_iv": 35.198469,
-    "call25_iv": 26.135279,
-    "put25_delta": -0.220434,
-    "call25_delta": 0.213787
+    "put25_iv": 40.643734,
+    "call25_iv": 20.253964,
+    "put25_delta": -0.24827,
+    "call25_delta": 0.234672
   }
 ]
